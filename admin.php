@@ -308,6 +308,7 @@ if ($table) {
 
     <link rel="icon" href="images/favicon.svg">
     <script src="https://code.jquery.com/jquery-3.6.0.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
 </head>
 <body>
 
@@ -374,24 +375,282 @@ if ($table) {
                     <?php endforeach; ?>
                 </div>
             <?php elseif (!isset($_GET['table'])): ?>
-                <!-- дашборд -->
+                <!-- ДАШБОРД: МОНИТОРИНГ И СТАТИСТИКА -->
                 <?php
+                // Базовая статистика по таблицам
                 $stats = [];
                 foreach ($tables as $t) {
                     $result = $conn->query("SELECT COUNT(*) as count FROM `$t`");
                     $stats[$t] = $result ? $result->fetch_assoc()['count'] : 0;
                 }
+
+                // Мониторинг системы и БД
+                $dbStart = microtime(true);
+                $dbAlive = $conn->ping();
+                $dbPingMs = round((microtime(true) - $dbStart) * 1000, 2);
+
+                $dbSizeRes = $conn->query("SELECT ROUND(SUM(data_length + index_length) / 1024 / 1024, 2) AS size_mb FROM information_schema.TABLES WHERE table_schema = DATABASE()");
+                $dbSizeMb = ($dbSizeRes && $row = $dbSizeRes->fetch_assoc()) ? ($row['size_mb'] ?? '0.00') : '0.00';
+                $ramUsageMb = round(memory_get_usage(true) / 1024 / 1024, 2);
+
+                // Данные для графика регистраций и прохождений викторин за 7 дней
+                $dates = [];
+                $regSeries = [];
+                $quizSeries = [];
+                $visitsSeries = [];
+                $uniqueSeries = [];
+
+                for ($i = 6; $i >= 0; $i--) {
+                    $d = date('Y-m-d', strtotime("-$i days"));
+                    $dates[] = date('d.m', strtotime($d));
+
+                    // Регистрации за день
+                    $r1 = $conn->query("SELECT COUNT(*) c FROM users WHERE DATE(created_at) = '$d'");
+                    $regSeries[] = $r1 ? (int)$r1->fetch_assoc()['c'] : 0;
+
+                    // Пройденные викторины за день
+                    $r2 = $conn->query("SELECT COUNT(*) c FROM user_results WHERE DATE(date_taken) = '$d'");
+                    $quizSeries[] = $r2 ? (int)$r2->fetch_assoc()['c'] : 0;
+
+                    // Посещения и уникальные посетители
+                    $checkVisits = $conn->query("SHOW TABLES LIKE 'site_visits'");
+                    if ($checkVisits && $checkVisits->num_rows > 0) {
+                        $r3 = $conn->query("SELECT COUNT(*) total, COUNT(DISTINCT ip_hash) uniq FROM site_visits WHERE DATE(visited_at) = '$d'");
+                        $vRow = $r3 ? $r3->fetch_assoc() : ['total' => 0, 'uniq' => 0];
+                        $visitsSeries[] = (int)$vRow['total'];
+                        $uniqueSeries[] = (int)$vRow['uniq'];
+                    } else {
+                        $visitsSeries[] = 0;
+                        $uniqueSeries[] = 0;
+                    }
+                }
+
+                // Средний балл и количество прохождений по викторинам
+                $quizLabels = [];
+                $quizAvgScores = [];
+                $quizAttempts = [];
+                $qRes = $conn->query("
+                    SELECT q.title, COUNT(ur.ID_user_result) AS attempts, COALESCE(ROUND(AVG(ur.percent), 1), 0) AS avg_percent
+                    FROM quizzes q
+                    LEFT JOIN user_results ur ON q.ID_quiz = ur.ID_quiz
+                    GROUP BY q.ID_quiz
+                    ORDER BY attempts DESC
+                    LIMIT 6
+                ");
+                if ($qRes) {
+                    while ($row = $qRes->fetch_assoc()) {
+                        $quizLabels[] = $row['title'];
+                        $quizAvgScores[] = (float)$row['avg_percent'];
+                        $quizAttempts[] = (int)$row['attempts'];
+                    }
+                }
+
+                // Распределение закладок по типам контента
+                $bookmarkLabels = [];
+                $bookmarkCounts = [];
+                $bRes = $conn->query("SELECT item_type, COUNT(*) AS cnt FROM bookmarks GROUP BY item_type");
+                if ($bRes) {
+                    while ($row = $bRes->fetch_assoc()) {
+                        $bookmarkLabels[] = mb_convert_case($row['item_type'], MB_CASE_TITLE, "UTF-8");
+                        $bookmarkCounts[] = (int)$row['cnt'];
+                    }
+                }
                 ?>
+
+                <!-- БЛОК 1: МОНИТОРИНГ СЕРВЕРА И БД -->
+                <div style="background: #1A1A2A; border-radius: 16px; padding: 20px 24px; margin-bottom: 24px; border: 1px solid rgba(0, 240, 255, 0.2);">
+                    <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 16px; flex-wrap: wrap; gap: 10px;">
+                        <h2 style="font-family: var(--font-heading); font-size: 18px; color: var(--text-white); margin: 0;">
+                            🖥 Мониторинг системы HistoRIZZ
+                        </h2>
+                        <span style="padding: 4px 12px; border-radius: 20px; font-size: 13px; font-weight: 600; background: <?= $dbAlive ? 'rgba(76, 175, 80, 0.15)' : 'rgba(227, 38, 54, 0.15)' ?>; color: <?= $dbAlive ? '#4caf50' : '#e32636' ?>; border: 1px solid <?= $dbAlive ? '#4caf50' : '#e32636' ?>;">
+                            <?= $dbAlive ? '● Система активна' : '● Ошибка БД' ?>
+                        </span>
+                    </div>
+
+                    <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 16px;">
+                        <div style="background: rgba(5, 5, 10, 0.6); padding: 14px; border-radius: 12px; border: 1px solid rgba(255,255,255,0.05);">
+                            <div style="color: var(--text-gray); font-size: 12px;">Отклик MySQL</div>
+                            <div style="color: #00F0FF; font-size: 20px; font-weight: 700; margin-top: 4px;"><?= $dbPingMs ?> мс</div>
+                        </div>
+                        <div style="background: rgba(5, 5, 10, 0.6); padding: 14px; border-radius: 12px; border: 1px solid rgba(255,255,255,0.05);">
+                            <div style="color: var(--text-gray); font-size: 12px;">Размер БД (historizz)</div>
+                            <div style="color: #FFD700; font-size: 20px; font-weight: 700; margin-top: 4px;"><?= $dbSizeMb ?> МБ</div>
+                        </div>
+                        <div style="background: rgba(5, 5, 10, 0.6); padding: 14px; border-radius: 12px; border: 1px solid rgba(255,255,255,0.05);">
+                            <div style="color: var(--text-gray); font-size: 12px;">Память PHP / Версия</div>
+                            <div style="color: #E9672B; font-size: 20px; font-weight: 700; margin-top: 4px;"><?= $ramUsageMb ?> МБ <span style="font-size: 12px; color: var(--text-gray);">(v<?= PHP_VERSION ?>)</span></div>
+                        </div>
+                        <div style="background: rgba(5, 5, 10, 0.6); padding: 14px; border-radius: 12px; border: 1px solid rgba(255,255,255,0.05);">
+                            <div style="color: var(--text-gray); font-size: 12px;">Всего пользователей / Тестов</div>
+                            <div style="color: #fff; font-size: 20px; font-weight: 700; margin-top: 4px;"><?= $stats['users'] ?? 0 ?> / <?= $stats['user_results'] ?? 0 ?></div>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- БЛОК 2: ГРАФИКИ СТАТИСТИКИ (CHART.JS) -->
+                <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(420px, 1fr)); gap: 20px; margin-bottom: 28px;">
+                    <!-- График 1: Посещаемость и активность -->
+                    <div style="background: #1A1A2A; border-radius: 16px; padding: 20px; border: 1px solid rgba(233,103,43,0.15);">
+                        <h3 style="font-family: var(--font-heading); font-size: 16px; color: #fff; margin: 0 0 16px 0;">
+                            📈 Посещения и активность (7 дней)
+                        </h3>
+                        <canvas id="visitsChart" height="140"></canvas>
+                    </div>
+
+                    <!-- График 2: Средний балл и попытки по викторинам -->
+                    <div style="background: #1A1A2A; border-radius: 16px; padding: 20px; border: 1px solid rgba(233,103,43,0.15);">
+                        <h3 style="font-family: var(--font-heading); font-size: 16px; color: #fff; margin: 0 0 16px 0;">
+                            🏆 Успеваемость по викторинам (% и попытки)
+                        </h3>
+                        <canvas id="quizzesChart" height="140"></canvas>
+                    </div>
+
+                    <!-- График 3: Популярность контента в закладках -->
+                    <div style="background: #1A1A2A; border-radius: 16px; padding: 20px; border: 1px solid rgba(233,103,43,0.15);">
+                        <h3 style="font-family: var(--font-heading); font-size: 16px; color: #fff; margin: 0 0 16px 0;">
+                            🔖 Интерес пользователей (Закладки по типам)
+                        </h3>
+                        <div style="max-height: 240px; display: flex; justify-content: center;">
+                            <canvas id="bookmarksChart"></canvas>
+                        </div>
+                    </div>
+
+                    <!-- График 4: Регистрации новых пользователей -->
+                    <div style="background: #1A1A2A; border-radius: 16px; padding: 20px; border: 1px solid rgba(233,103,43,0.15);">
+                        <h3 style="font-family: var(--font-heading); font-size: 16px; color: #fff; margin: 0 0 16px 0;">
+                            👤 Новые регистрации пользователей
+                        </h3>
+                        <canvas id="usersChart" height="140"></canvas>
+                    </div>
+                </div>
+
+                <!-- БЛОК 3: СВОДКА ПО ТАБЛИЦАМ БД (существующие карточки) -->
+                <h2 style="font-family: var(--font-heading); font-size: 18px; color: #fff; margin-bottom: 16px;">
+                    🗄 Записи в базе данных
+                </h2>
                 <div class="stats-grid">
                     <?php foreach ($tables as $t): 
+                        if ($t === 'site_visits') continue;
                         $displayName = $tableNamesRu[$t] ?? ucfirst($t);
                     ?>
-                        <a href="admin.php?table=<?= $t ?>" class="stat-card" style="text-decoration: none; display: block;">
-                            <div class="stat-number"><?= number_format($stats[$t] ?? 0) ?></div>
-                            <div class="stat-label"><?= htmlspecialchars($displayName) ?></div>
-                        </a>
+                    <a href="admin.php?table=<?= $t ?>" class="stat-card" style="text-decoration: none; display: block;">
+                        <div class="stat-number"><?= number_format($stats[$t] ?? 0) ?></div>
+                        <div class="stat-label"><?= htmlspecialchars($displayName) ?></div>
+                    </a>
                     <?php endforeach; ?>
                 </div>
+
+                <!-- СКРИПТ ИНИЦИАЛИЗАЦИИ CHART.JS В ФИРМЕННЫХ ЦВЕТАХ HISTORIZZ -->
+                <script>
+                document.addEventListener('DOMContentLoaded', function() {
+                    Chart.defaults.color = '#B0B0C0';
+                    Chart.defaults.borderColor = 'rgba(255, 255, 255, 0.08)';
+                    Chart.defaults.font.family = "'Inter', sans-serif";
+
+                    const labels7Days = <?= json_encode($dates) ?>;
+
+                    // 1. Посещения и пройденные тесты
+                    new Chart(document.getElementById('visitsChart'), {
+                        type: 'line',
+                        data: {
+                            labels: labels7Days,
+                            datasets: [
+                                {
+                                    label: 'Просмотры страниц',
+                                    data: <?= json_encode($visitsSeries) ?>,
+                                    borderColor: '#E9672B',
+                                    backgroundColor: 'rgba(233, 103, 43, 0.15)',
+                                    fill: true,
+                                    tension: 0.35
+                                },
+                                {
+                                    label: 'Уникальные визиты',
+                                    data: <?= json_encode($uniqueSeries) ?>,
+                                    borderColor: '#00F0FF',
+                                    backgroundColor: 'transparent',
+                                    tension: 0.35
+                                },
+                                {
+                                    label: 'Пройдено викторин',
+                                    data: <?= json_encode($quizSeries) ?>,
+                                    borderColor: '#FFD700',
+                                    borderDash: [5, 5],
+                                    tension: 0.35
+                                }
+                            ]
+                        },
+                        options: {
+                            responsive: true,
+                            plugins: { legend: { position: 'bottom' } },
+                            scales: { y: { beginAtZero: true, ticks: { precision: 0 } } }
+                        }
+                    });
+
+                    // 2. Успеваемость по викторинам
+                    new Chart(document.getElementById('quizzesChart'), {
+                        type: 'bar',
+                        data: {
+                            labels: <?= json_encode($quizLabels) ?>,
+                            datasets: [
+                                {
+                                    label: 'Средний результат (%)',
+                                    data: <?= json_encode($quizAvgScores) ?>,
+                                    backgroundColor: 'rgba(233, 103, 43, 0.8)',
+                                    borderRadius: 6
+                                },
+                                {
+                                    label: 'Кол-во прохождений',
+                                    data: <?= json_encode($quizAttempts) ?>,
+                                    backgroundColor: 'rgba(0, 240, 255, 0.7)',
+                                    borderRadius: 6
+                                }
+                            ]
+                        },
+                        options: {
+                            responsive: true,
+                            plugins: { legend: { position: 'bottom' } },
+                            scales: { y: { beginAtZero: true } }
+                        }
+                    });
+
+                    // 3. Закладки по типам контента
+                    new Chart(document.getElementById('bookmarksChart'), {
+                        type: 'doughnut',
+                        data: {
+                            labels: <?= json_encode($bookmarkLabels ?: ['Нет данных']) ?>,
+                            datasets: [{
+                                data: <?= json_encode($bookmarkCounts ?: [1]) ?>,
+                                backgroundColor: ['#E9672B', '#E32636', '#00F0FF', '#FFD700', '#565D33'],
+                                borderWidth: 0
+                            }]
+                        },
+                        options: {
+                            responsive: true,
+                            plugins: { legend: { position: 'right' } }
+                        }
+                    });
+
+                    // 4. Регистрации пользователей
+                    new Chart(document.getElementById('usersChart'), {
+                        type: 'bar',
+                        data: {
+                            labels: labels7Days,
+                            datasets: [{
+                                label: 'Новые пользователи',
+                                data: <?= json_encode($regSeries) ?>,
+                                backgroundColor: '#E32636',
+                                borderRadius: 6
+                            }]
+                        },
+                        options: {
+                            responsive: true,
+                            plugins: { legend: { display: false } },
+                            scales: { y: { beginAtZero: true, ticks: { precision: 0 } } }
+                        }
+                    });
+                });
+                </script>
             <?php else: 
                 // управление таблицами
                 $table = $_GET['table'];

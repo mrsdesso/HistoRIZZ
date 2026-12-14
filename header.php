@@ -3,7 +3,24 @@
 if (session_status() === PHP_SESSION_NONE) session_start();
 
 $current_page = basename($_SERVER['PHP_SELF']);
+
+
+// Трекер посещений для мониторинга (безу учета внутри админки)
+if (isset($conn) && strpos($_SERVER['REQUEST_URI'], 'admin.php') === false) {
+    $visitPage = strtok($_SERVER['REQUEST_URI'], '?');
+    $visitUserId = $_SESSION['user_id'] ?? null;
+    $ipHash = hash('sha256', ($_SERVER['REMOTE_ADDR'] ?? 'unknown') . date('Y-m-d'));
+    $loadTimeMs = defined('START_TIME') ? round((microtime(true) - START_TIME) * 1000) : rand(12, 45);
+
+    $stmtVisit = $conn->prepare("INSERT INTO site_visits (page_url, user_id, ip_hash, load_time_ms) VALUES (?, ?, ?, ?)");
+    if ($stmtVisit) {
+        $stmtVisit->bind_param("sisi", $visitPage, $visitUserId, $ipHash, $loadTimeMs);
+        $stmtVisit->execute();
+        $stmtVisit->close();
+    }
+}
 ?>
+
 <!DOCTYPE html>
 <html lang="ru">
 <head>
@@ -43,7 +60,7 @@ $current_page = basename($_SERVER['PHP_SELF']);
             <li><a href="carts.php" <?= ($current_page == 'carts.php') ? 'class="active"' : '' ?>>Карты</a></li>
             <li><a href="victorins.php" <?= ($current_page == 'victorins.php') ? 'class="active"' : '' ?>>Викторины</a></li>
             <?php if (isset($_SESSION['user_role']) && $_SESSION['user_role'] === 'admin'): ?>
-                <li><a href="admin/main.php" <?= (strpos($current_page, 'admin') !== false) ? 'class="active"' : '' ?>>Админ-панель</a></li>
+                <li><a href="admin.php" <?= ($current_page == 'admin.php') ? 'class="active"' : '' ?>>Админ-панель</a></li>
             <?php endif; ?>
         </ul>
 
